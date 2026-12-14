@@ -839,7 +839,8 @@ function settingsView(){
     +'<div><dt>Tipo corporal</dt><dd>'+esc(state.bodyType||'—')+'</dd></div></dl></section>'
     +'<div class="settings-grid"><section class="panel stack"><h2>Entrenamiento</h2><label class="field">Unidad de carga<select id="unit"><option value="kg" '+(state.unit==='kg'?'selected':'')+'>Kilogramos (kg)</option><option value="lb" '+(state.unit==='lb'?'selected':'')+'>Libras (lb)</option></select></label>'
     +'<form id="rest-form" class="form-row"><label class="field">Descanso predeterminado (segundos)<input id="default-rest" type="number" min="15" max="600" step="1" required value="'+state.rest+'"></label><button class="btn primary">Guardar</button></form></section>'
-    +'<section class="panel stack"><h2>Respaldo de datos</h2><p class="muted">El historial, las rutinas y tus ajustes se guardan en el navegador. Exporta una copia para conservarlos o llevarlos a otro dispositivo.</p><div class="actions">'+button('Exportar JSON','export','','primary')+button('Importar JSON','import','','subtle')+'</div></section></div>';
+    +'<section class="panel stack"><h2>Respaldo de datos</h2><p class="muted">El historial, las rutinas y tus ajustes se guardan en el navegador. Exporta una copia para conservarlos o llevarlos a otro dispositivo.</p><div class="actions">'+button('Exportar JSON','export','','primary')+button('Importar JSON','import','','subtle')
+    +(typeof openPhoneActivation==='function'?button('Activar con enlace','activate-phone','','subtle'):'')+'</div></section></div>';
 }
 function editBodyProfile(){
   openModal('Editar perfil','<div class="form-row"><label class="field">Peso corporal (kg)<input name="profileWeight" type="number" inputmode="decimal" min="20" max="600" step="any" required value="'+(state.bodyKg??'')+'"></label>'
@@ -1348,7 +1349,8 @@ function ranksView(){
   return heading('Mapa de fuerza','Toca una zona del cuerpo para ver su categoría y tus marcas.')
     +(needsImport?'<section class="panel rank-import"><div><h2>Cargá tu rutina para ver tus rangos</h2>'
       +'<p class="muted">Elegí tu archivo de rutina o respaldo. La app lo carga en este dispositivo.</p></div>'
-      +button('Importar mi rutina','import','','primary')+'</section>':'')
+      +'<div class="actions">'+(typeof openPhoneActivation==='function'?button('Activar con enlace','activate-phone','','primary'):'')
+      +button('Importar mi rutina','import','','subtle')+'</div></section>':'')
     +'<section class="panel rank-profile"><div><strong>'+(isPlan?'Estimación de mi rutina':'Fuerza relativa')+'</strong><p class="muted">'+reference+'</p></div>'+bodyWeightControl()+'</section>'
     +'<div class="rank-layout"><section class="panel rank-map"><div class="rank-map-top"><div><small>'+(isPlan?'Rango global estimado':isExample?'Rango global de ejemplo':'Rango global personal')+'</small><div class="rank-global" style="--rank-tone:'+overall.color+'">'+overall.name+(overall!==upperOverall?'–'+upperOverall.name:'')+'</div><small>'+(isExample?'Vista de ejemplo':measured.length+' de '+bodyGroups.length+(isPlan?' grupos con estimación':' grupos con marca'))+'</small></div>'
     +'<div class="rank-tabs" aria-label="Datos del mapa">'+[['actual','Mis rangos'],['plan','Mi rutina'],['example','Ejemplo']].map(([mode,label])=>button(label,'rank-mode','','btn-small','data-rank-mode="'+mode+'" aria-pressed="'+(rankMode===mode)+'"')).join('')+'</div></div>'
@@ -1562,6 +1564,7 @@ const actions={
     render();
   }),
   export:exportData,
+  'activate-phone':()=>{if(typeof openPhoneActivation==='function') openPhoneActivation();},
   import:()=>$('backup-file').click()
 };
 document.addEventListener('click',event=>{
@@ -1630,6 +1633,69 @@ render();
 
 
 
+
+let forjaActivationBusy=false;
+
+function phoneActivationKey(input){
+  const value=input.trim();
+  const key=value.includes('#activar=')?value.split('#activar=').at(-1):value.replace(/^#?activar=/,'');
+  if(!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new Error('Pegá el enlace personal completo.');
+  return Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/')+'='),char=>char.charCodeAt(0));
+}
+
+function combinePersonalSetup(preset){
+  const union=(existing,restored)=>existing.concat(restored.filter(entry=>!existing.some(current=>current.id===entry.id)));
+  const hasSetup=state.bodyKg!=null||state.history.length>0||state.active!==null;
+  return {
+    ...state,
+    unit:hasSetup?state.unit:preset.unit,
+    bodyKg:state.bodyKg??preset.bodyKg,
+    heightCm:state.heightCm??preset.heightCm,
+    bodyType:state.bodyType||preset.bodyType,
+    exercises:union(state.exercises,preset.exercises),
+    routines:union(state.routines,preset.routines),
+    weekNotes:state.weekNotes??preset.weekNotes,
+    shoulderNotes:state.shoulderNotes??preset.shoulderNotes
+  };
+}
+
+async function activatePhoneRoutine(value,fromLink=false){
+  if(forjaActivationBusy) return;
+  forjaActivationBusy=true;
+  try {
+    const secret=phoneActivationKey(value);
+    let clear;
+    try {
+      const response=await fetch(new URL('rutina-cifrada.bin',location.href),{cache:'no-store'});
+      if(!response.ok) throw Error();
+      const payload=new Uint8Array(await response.arrayBuffer());
+      const key=await crypto.subtle.importKey('raw',secret,'AES-GCM',false,['decrypt']);
+      clear=await crypto.subtle.decrypt({name:'AES-GCM',iv:payload.subarray(0,12)},key,payload.subarray(12));
+    } catch {
+      throw Error('No se pudo activar. Revisá el enlace personal y la conexión a internet.');
+    }
+    const preset=JSON.parse(new TextDecoder().decode(clear));
+    if(!validState(preset)||preset.history.length||preset.active) throw Error('El archivo de activación es inválido.');
+    if(!save(combinePersonalSetup(preset))) throw Error('Tu navegador no pudo guardar la rutina.');
+    if($('modal').open) closeModal();
+    if(fromLink) history.replaceState(null,'',new URL('./',location.href));
+    selectedMuscle=null;
+    rankMode='plan';
+    show(state.active?'session':'ranks');
+    toast('Tu rutina personal ya está cargada.');
+  } catch(error){
+    toast(error.message);
+  } finally {
+    forjaActivationBusy=false;
+  }
+}
+
+function openPhoneActivation(){
+  openModal('Activá tu rutina personal','<label class="field">Enlace personal<input name="activationLink" type="text" autocapitalize="off" spellcheck="false" required></label>',
+    'Activar rutina',data=>activatePhoneRoutine(data.get('activationLink')));
+}
+
+if(location.hash.startsWith('#activar=')) activatePhoneRoutine(location.href,true);
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(error=>console.warn('Forja offline:',error));
 

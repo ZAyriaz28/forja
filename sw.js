@@ -1,4 +1,4 @@
-const VERSION = "ea8ef73ed15b";
+const VERSION = "e56cab79ec07";
 const scope = self.registration.scope;
 const prefix = 'forja-offline:' + scope + ':';
 const cacheName = prefix + VERSION;
