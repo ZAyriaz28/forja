@@ -1,4 +1,4 @@
-const VERSION = "b3cc28c8db2e";
+const VERSION = "ea8ef73ed15b";
 const scope = self.registration.scope;
 const prefix = 'forja-offline:' + scope + ':';
 const cacheName = prefix + VERSION;
@@ -7,7 +7,9 @@ const home = url('index.html');
 const assets = [home,url('manifest.webmanifest'),url('icon-180.png'),url('icon-192.png'),url('icon-512.png')];
 
 self.addEventListener('install',event=>{
-  event.waitUntil(caches.open(cacheName).then(cache=>cache.addAll(assets.map(asset=>new Request(asset,{cache:'reload'})))));
+  event.waitUntil(caches.open(cacheName)
+    .then(cache=>cache.addAll(assets.map(asset=>new Request(asset,{cache:'reload'}))))
+    .then(()=>self.skipWaiting()));
 });
 
 self.addEventListener('activate',event=>{
